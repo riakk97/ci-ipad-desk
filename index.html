@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+  <meta name="description" content="專為 iPad 現場逐步口譯（CI）設計的靜態 PWA 工作台，支援 PDF 畫記、講稿追稿與脫稿偵測、數字與術語安全網、即時轉寫與 Gemini 參考譯文。">
+  <meta name="theme-color" content="#F8FAFD">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="CI 口譯工作台">
+
+  <title>CI 口譯工作台 · iPad 現場逐步口譯輔助</title>
+
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell" id="app-shell" data-split="6-4" data-left-mode="split" data-mobile-pane="left">
+    <!-- 頂部工具列 -->
+    <header class="topbar" id="topbar">
+      <div class="topbar-brand">
+        <img src="./icons/icon-192.png" alt="CI 口譯工作台圖示" class="brand-icon" width="32" height="32">
+        <div class="brand-text">
+          <h1 class="brand-title">CI 口譯工作台</h1>
+          <div class="status-meta">
+            <span class="status-chip" id="engine-status-badge" title="目前語音辨識引擎">Web Speech</span>
+            <span class="status-chip status-chip-wake" id="wakelock-badge" hidden>螢幕常亮中</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <!-- 語言方向切換 -->
+        <div class="control-group" role="group" aria-label="口譯語言方向">
+          <select id="lang-direction" class="pill-select" aria-label="切換語言方向">
+            <option value="en-zh">英 → 中</option>
+            <option value="zh-en">中 → 英</option>
+            <option value="fr-zh">法 → 中</option>
+            <option value="ko-zh">韓 → 中</option>
+          </select>
+        </div>
+
+        <!-- 收音按鈕 -->
+        <button type="button" id="btn-record" class="btn btn-primary btn-record" aria-pressed="false">
+          <span class="record-dot" aria-hidden="true"></span>
+          <span id="record-label">開始收音</span>
+          <span id="record-timer" class="record-timer" hidden>00:00</span>
+        </button>
+
+        <!-- 模擬演講按鈕 -->
+        <button type="button" id="btn-mock" class="btn btn-pill" aria-pressed="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+          <span id="mock-label">模擬演講</span>
+        </button>
+
+        <!-- iPad 橫向分割比例切換 -->
+        <div class="segmented split-switcher" id="split-switcher" role="group" aria-label="畫面分割比例">
+          <button type="button" class="seg-btn" data-split-ratio="6-4" aria-pressed="true">6:4</button>
+          <button type="button" class="seg-btn" data-split-ratio="7-3" aria-pressed="false">7:3</button>
+          <button type="button" class="seg-btn" data-split-ratio="5-5" aria-pressed="false">5:5</button>
+        </div>
+
+        <!-- 設定按鈕 -->
+        <button type="button" id="btn-settings" class="btn btn-icon" aria-label="開啟設定視窗" title="語音引擎與 API 設定">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.61l-1.92-3.32a.5.5 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.5.5 0 0 0-.59.22L2.74 8.87a.5.5 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.49.37 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.5.5 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 窄螢幕（手機）頁籤切換 -->
+    <nav class="mobile-pane-tabs" aria-label="手機版工作區切換">
+      <button type="button" class="mobile-tab" data-mobile-target="left" aria-pressed="true">簡報與講稿</button>
+      <button type="button" class="mobile-tab" data-mobile-target="right" aria-pressed="false">
+        即時安全網
+        <span class="tab-badge" id="mobile-safety-count" hidden>0</span>
+      </button>
+    </nav>
+
+    <!-- 主雙欄工作區 -->
+    <main class="workspace" id="workspace">
+      <!-- 左側工作區 -->
+      <section class="panel left-panel" id="left-panel" aria-label="左側簡報與講稿工作區">
+        <div class="panel-header">
+          <div class="segmented" id="left-mode-switcher" role="group" aria-label="左側檢視模式">
+            <button type="button" class="seg-btn" data-left-mode="pdf" aria-pressed="false">簡報 PDF</button>
+            <button type="button" class="seg-btn" data-left-mode="script" aria-pressed="false">講稿模式</button>
+            <button type="button" class="seg-btn" data-left-mode="split" aria-pressed="true">雙開 PPT+稿</button>
+          </div>
+          <span class="panel-hint" id="pdf-doc-name">sample-deck.pdf</span>
+        </div>
+
+        <div class="left-body" id="left-body">
+          <!-- PDF 簡報與透明畫記 -->
+          <section class="sub-pane pdf-section" id="pdf-section" aria-label="PDF 簡報檢視與畫記">
+            <div class="sub-toolbar">
+              <div class="toolbar-cluster">
+                <label class="btn btn-compact btn-pill file-btn" for="pdf-file-input">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+                  <span>匯入 PDF</span>
+                </label>
+                <input type="file" id="pdf-file-input" accept="application/pdf,.pdf" class="sr-only">
+                <button type="button" id="btn-sample-pdf" class="btn btn-compact btn-ghost" title="重新載入內建 4 頁範例簡報">範例簡報</button>
+              </div>
+
+              <div class="toolbar-cluster pager-cluster">
+                <button type="button" id="btn-pdf-prev" class="btn btn-icon-sm" aria-label="上一頁" title="上一頁 (←)">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+                </button>
+                <span class="page-indicator" id="pdf-page-indicator" aria-live="polite">1 / 4</span>
+                <button type="button" id="btn-pdf-next" class="btn btn-icon-sm" aria-label="下一頁" title="下一頁 (→)">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.59 16.59 10 18l6-6-6-6-1.41 1.41L13.17 12z"/></svg>
+                </button>
+              </div>
+
+              <div class="toolbar-cluster">
+                <div class="segmented ink-tools" id="ink-tools" role="group" aria-label="畫記工具">
+                  <button type="button" class="seg-btn seg-btn-sm" data-ink-tool="browse" aria-pressed="true">瀏覽</button>
+                  <button type="button" class="seg-btn seg-btn-sm" data-ink-tool="pen" aria-pressed="false">紅筆</button>
+                  <button type="button" class="seg-btn seg-btn-sm" data-ink-tool="highlighter" aria-pressed="false">螢光筆</button>
+                </div>
+                <button type="button" id="btn-ink-undo" class="btn btn-compact btn-ghost" title="復原上一筆">復原</button>
+                <button type="button" id="btn-ink-clear" class="btn btn-compact btn-ghost" title="清除本頁畫記">清除</button>
+              </div>
+            </div>
+
+            <div class="pdf-stage" id="pdf-stage" tabindex="0" aria-label="簡報畫布區，可使用左右方向鍵翻頁">
+              <div class="pdf-canvas-wrap" id="pdf-canvas-wrap">
+                <canvas id="pdf-canvas"></canvas>
+                <canvas id="ink-canvas" aria-label="簡報透明畫記層"></canvas>
+              </div>
+              <div class="pdf-loading" id="pdf-loading" hidden>簡報載入中…</div>
+              <div class="pdf-error" id="pdf-error" hidden></div>
+            </div>
+          </section>
+
+          <!-- 講稿區 -->
+          <section class="sub-pane script-section" id="script-section" aria-label="講稿分段與自動追稿">
+            <div class="sub-toolbar">
+              <div class="toolbar-cluster">
+                <label class="toggle-pill" for="toggle-autotrack">
+                  <input type="checkbox" id="toggle-autotrack" checked>
+                  <span>語音自動追稿</span>
+                </label>
+                <span class="track-score-chip" id="track-status-chip">待命中</span>
+              </div>
+
+              <div class="toolbar-cluster">
+                <button type="button" id="btn-paste-script" class="btn btn-compact btn-pill">貼上講稿</button>
+                <label class="btn btn-compact btn-ghost file-btn" for="script-file-input">匯入 .txt</label>
+                <input type="file" id="script-file-input" accept=".txt,text/plain" class="sr-only">
+                <button type="button" id="btn-sample-script" class="btn btn-compact btn-ghost" title="還原範例講稿">範例講稿</button>
+              </div>
+            </div>
+
+            <!-- 脫稿警告橫幅 -->
+            <div class="offscript-banner" id="offscript-banner" role="alert" hidden>
+              <svg class="icon icon-warn" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
+              <div class="offscript-copy">
+                <strong>疑似脫稿／即興補充</strong>
+                <span id="offscript-detail">目前語音與講稿吻合度偏低，請留意右側即時轉寫與安全網。</span>
+              </div>
+              <button type="button" id="btn-dismiss-offscript" class="btn btn-compact btn-danger-ghost" aria-label="關閉脫稿提示">忽略</button>
+            </div>
+
+            <div class="script-list" id="script-list"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- 右側即時輔助區 -->
+      <section class="panel right-panel" id="right-panel" aria-label="右側即時輔助與術語表">
+        <div class="panel-header">
+          <div class="segmented" id="right-tab-switcher" role="tablist" aria-label="右側功能分頁">
+            <button type="button" class="seg-btn" role="tab" id="tab-assist" data-right-tab="assist" aria-selected="true" aria-controls="assist-view">即時輔助</button>
+            <button type="button" class="seg-btn" role="tab" id="tab-glossary" data-right-tab="glossary" aria-selected="false" aria-controls="glossary-view">
+              術語表
+              <span class="pill-count" id="glossary-count-badge">12</span>
+            </button>
+          </div>
+          <span class="panel-hint" id="right-status-hint">安全網即時偵測中</span>
+        </div>
+
+        <!-- 即時輔助分頁 -->
+        <div class="right-view" id="assist-view" role="tabpanel" aria-labelledby="tab-assist">
+          <!-- 頂部固定本段安全網 -->
+          <section class="safety-net" id="safety-net" aria-label="本段安全網">
+            <div class="safety-header">
+              <div class="safety-title-group">
+                <h2 class="section-title">本段安全網</h2>
+                <span class="segment-badge" id="segment-badge">第 1 段</span>
+              </div>
+              <button type="button" id="btn-bookmark" class="btn btn-compact btn-primary" title="插入時間戳分隔線並清空本段安全網">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>
+                <span>分段書籤</span>
+              </button>
+            </div>
+
+            <div class="safety-grid">
+              <div class="safety-bucket">
+                <div class="bucket-label">數字／金額／百分比／日期</div>
+                <div class="chip-tray" id="safety-numbers">
+                  <span class="empty-hint">等待偵測數字與日期…</span>
+                </div>
+              </div>
+              <div class="safety-bucket">
+                <div class="bucket-label">命中術語（原文 → 譯名）</div>
+                <div class="chip-tray" id="safety-terms">
+                  <span class="empty-hint">等待偵測術語表詞彙…</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 即時轉寫串流 -->
+          <section class="transcript-section" id="transcript-section" aria-label="即時轉寫串流">
+            <div class="sub-toolbar transcript-toolbar">
+              <div class="toolbar-cluster">
+                <button type="button" id="btn-font-dec" class="btn btn-compact btn-ghost" aria-label="縮小字體">A-</button>
+                <span class="font-size-label" id="font-size-label">18px</span>
+                <button type="button" id="btn-font-inc" class="btn btn-compact btn-ghost" aria-label="放大字體">A+</button>
+              </div>
+              <div class="toolbar-cluster">
+                <label class="toggle-pill" for="toggle-translation">
+                  <input type="checkbox" id="toggle-translation" checked>
+                  <span>顯示參考譯文</span>
+                </label>
+                <button type="button" id="btn-clear-transcript" class="btn btn-compact btn-ghost" title="清空轉寫紀錄">清空</button>
+                <button type="button" id="btn-export-txt" class="btn btn-compact btn-pill" title="匯出完整雙語逐字稿 (.txt)">匯出 .txt</button>
+              </div>
+            </div>
+
+            <div class="transcript-wrap">
+              <div class="transcript-stream" id="transcript-stream" style="--transcript-font-size: 18px;">
+                <div class="transcript-empty" id="transcript-empty">
+                  <p class="empty-title">準備就緒，請點擊「開始收音」或「模擬演講」</p>
+                  <p class="empty-sub">系統會自動擷取本段數字與術語至上方安全網，並同步追稿與翻頁。</p>
+                </div>
+              </div>
+              <div class="interim-box" id="interim-box" hidden aria-live="polite">
+                <span class="interim-label">辨識中</span>
+                <span id="interim-text"></span>
+              </div>
+              <button type="button" id="btn-scroll-latest" class="btn btn-primary scroll-latest-btn" hidden>回到最新 ↓</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- 術語表管理分頁 -->
+        <div class="right-view glossary-view" id="glossary-view" role="tabpanel" aria-labelledby="tab-glossary" hidden>
+          <div class="glossary-toolbar">
+            <input type="search" id="glossary-search" class="text-input search-input" placeholder="搜尋原文或譯名…" aria-label="搜尋術語表">
+            <button type="button" id="btn-glossary-reset" class="btn btn-compact btn-ghost" title="還原預設範例術語">還原範例</button>
+          </div>
+
+          <form class="glossary-add-form" id="glossary-add-form">
+            <input type="text" id="glossary-src-input" class="text-input" placeholder="原文術語（例：CoWoS）" required>
+            <input type="text" id="glossary-tgt-input" class="text-input" placeholder="譯名（例：先進封裝 CoWoS）" required>
+            <button type="submit" id="btn-glossary-add" class="btn btn-primary btn-compact">新增</button>
+          </form>
+
+          <details class="batch-card" id="batch-import-details">
+            <summary class="batch-summary">批次貼上 Google 試算表雙欄（Tab 或逗號分隔）</summary>
+            <div class="batch-body">
+              <textarea id="glossary-batch-input" class="text-area" rows="4" placeholder="從 Google 試算表直接複製兩欄貼上，每行一筆，支援 Tab 或逗號分隔：&#10;foundry	晶圓代工&#10;carbon border tax, 碳邊境稅"></textarea>
+              <div class="batch-actions">
+                <span class="batch-preview" id="batch-preview-count">已偵測 0 筆有效詞條</span>
+                <button type="button" id="btn-glossary-batch-import" class="btn btn-primary btn-compact">批次匯入</button>
+              </div>
+            </div>
+          </details>
+
+          <div class="glossary-list" id="glossary-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 設定視窗 Modal -->
+  <div class="modal-backdrop" id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settings-modal-title">語音引擎與 API 設定</h2>
+        <button type="button" class="btn btn-icon-sm" id="btn-close-settings" aria-label="關閉設定視窗">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="privacy-note">
+          <strong>隱私保證：</strong>所有 API Key 與術語表僅存於此裝置瀏覽器的 <code>localStorage</code>，絕不會寫死於程式碼或上傳至 GitHub。
+        </div>
+
+        <fieldset class="setting-group">
+          <legend>語音辨識引擎</legend>
+          <div class="engine-options">
+            <label class="radio-card">
+              <input type="radio" name="speech-engine" value="webspeech" checked>
+              <div>
+                <strong>免費預覽：Web Speech API</strong>
+                <span>瀏覽器內建免金鑰，已加入 iPad Safari 靜音斷線自動重連機制。</span>
+              </div>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="speech-engine" value="deepgram">
+              <div>
+                <strong>現場級 API：Deepgram Nova-3</strong>
+                <span>16kHz PCM WebSocket 低延遲即時串流，高準確度辨識數字與專有名詞。</span>
+              </div>
+            </label>
+            <label class="radio-card">
+              <input type="radio" name="speech-engine" value="soniox">
+              <div>
+                <strong>現場級 API：Soniox 即時串流</strong>
+                <span>16kHz PCM WebSocket 多語即時轉寫，支援快速語者切換與端點偵測。</span>
+              </div>
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="setting-group" id="config-deepgram" hidden>
+          <label class="field-label" for="input-deepgram-key">Deepgram API Key</label>
+          <input type="password" id="input-deepgram-key" class="text-input" placeholder="貼上 Deepgram API Key" autocomplete="off">
+          <label class="field-label" for="input-deepgram-model">Deepgram 模型</label>
+          <input type="text" id="input-deepgram-model" class="text-input" value="nova-3">
+        </div>
+
+        <div class="setting-group" id="config-soniox" hidden>
+          <label class="field-label" for="input-soniox-key">Soniox API Key</label>
+          <input type="password" id="input-soniox-key" class="text-input" placeholder="貼上 Soniox API Key" autocomplete="off">
+          <label class="field-label" for="input-soniox-model">Soniox 模型</label>
+          <input type="text" id="input-soniox-model" class="text-input" value="stt-rt-preview">
+        </div>
+
+        <fieldset class="setting-group">
+          <legend>Gemini 重點參考譯文（選配）</legend>
+          <label class="field-label" for="input-gemini-key">Gemini API Key</label>
+          <input type="password" id="input-gemini-key" class="text-input" placeholder="選填：填入後會自動帶入術語表產生低延遲譯文" autocomplete="off">
+
+          <div class="field-row">
+            <div class="field-col">
+              <label class="field-label" for="select-gemini-model">模型</label>
+              <select id="select-gemini-model" class="text-input">
+                <option value="gemini-helium">gemini-helium（最新主力・預設）</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（極速低延遲）</option>
+                <option value="gemini-3.6-flash">gemini-3.6-flash（平衡備選）</option>
+                <option value="custom">自訂模型 ID…</option>
+              </select>
+            </div>
+            <div class="field-col">
+              <label class="field-label" for="select-gemini-thinking">思考等級</label>
+              <select id="select-gemini-thinking" class="text-input">
+                <option value="minimal">minimal（極致秒出）</option>
+                <option value="low" selected>low（低延遲・預設推薦）</option>
+                <option value="medium">medium（平衡深度）</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="custom-gemini-model-wrap" hidden>
+            <label class="field-label" for="input-gemini-custom-model">自訂模型 ID</label>
+            <input type="text" id="input-gemini-custom-model" class="text-input" placeholder="例：gemini-helium">
+          </div>
+        </fieldset>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" id="btn-clear-keys" class="btn btn-danger-outline">清除所有本機金鑰</button>
+        <div class="modal-footer-right">
+          <button type="button" id="btn-cancel-settings" class="btn btn-pill">取消</button>
+          <button type="button" id="btn-save-settings" class="btn btn-primary">儲存設定</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 貼上講稿 Modal -->
+  <div class="modal-backdrop" id="script-modal" role="dialog" aria-modal="true" aria-labelledby="script-modal-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="script-modal-title">貼上講者全文講稿</h2>
+        <button type="button" class="btn btn-icon-sm" id="btn-close-script-modal" aria-label="關閉講稿視窗">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">請貼上講稿全文，系統會<strong>依空白行自動分段</strong>並預先高亮所有數字與術語表詞彙。</p>
+        <textarea id="script-paste-textarea" class="text-area script-textarea" rows="10" placeholder="第一段內容...&#10;&#10;第二段內容..."></textarea>
+      </div>
+      <div class="modal-footer">
+        <span class="batch-preview" id="script-paste-preview">將切分為 0 段</span>
+        <div class="modal-footer-right">
+          <button type="button" id="btn-cancel-script-modal" class="btn btn-pill">取消</button>
+          <button type="button" id="btn-apply-script-modal" class="btn btn-primary">匯入講稿</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 輕量提示 Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./vendor/pdfjs/pdf.min.js"></script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
