@@ -1,0 +1,6 @@
+mac-bridge/.venv/
+mac-bridge/.env
+mac-bridge/recordings/
+**/__pycache__/
+*.pyc
+.DS_Store

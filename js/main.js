@@ -1,3 +1,4 @@
+import { BridgeClient, normalizeBaseUrl } from './bridge-client.js';
 import { LANG_DIRECTIONS } from './constants.js';
 import { GeminiTranslator } from './gemini-translator.js';
 import { GlossaryPanel } from './glossary-panel.js';
@@ -15,6 +16,7 @@ import {
   resetScriptToDefault,
   setScriptParagraphs,
   state,
+  updateSettings,
   updateUi
 } from './state.js';
 import { TranscriptPanel } from './transcript-panel.js';
@@ -23,6 +25,7 @@ import { WakeLockManager } from './wake-lock.js';
 const appShell = document.getElementById('app-shell');
 const toastEl = document.getElementById('toast');
 const engineBadgeEl = document.getElementById('engine-status-badge');
+const bridgeBadgeEl = document.getElementById('bridge-status-badge');
 const wakeLockBadgeEl = document.getElementById('wakelock-badge');
 const langSelectEl = document.getElementById('lang-direction');
 const recordBtn = document.getElementById('btn-record');
@@ -39,14 +42,56 @@ function showToast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toastEl.hidden = true;
-  }, 2600);
+  }, 2800);
 }
+
+let isMbpRecording = false;
+let suppressSlideEcho = false;
+let suppressGlossaryEcho = false;
 
 // Wake Lock
 const wakeLock = new WakeLockManager((status) => {
   if (!wakeLockBadgeEl) return;
   wakeLockBadgeEl.hidden = status !== 'locked';
 });
+
+// Bridge Client (M1 Pro Companion Mode)
+const bridgeClient = new BridgeClient({
+  onConnectionChange: (connected) => {
+    syncBridgeBadge(connected);
+    if (state.settings.engine === 'mbp' && connected) {
+      bridgeClient.send({ type: 'sync_glossary', glossary: state.glossary });
+    }
+    if (!connected && isMbpRecording) {
+      isMbpRecording = false;
+      setRecordUi(false);
+    }
+  },
+  onMessage: (msg) => handleBridgeMessage(msg)
+});
+
+function syncBridgeBadge(connected = bridgeClient.connected) {
+  if (!bridgeBadgeEl) return;
+  const shouldShow = state.settings.engine === 'mbp' || connected;
+  bridgeBadgeEl.hidden = !shouldShow;
+  bridgeBadgeEl.textContent = connected ? 'MBP 已連線' : 'MBP 斷線';
+  bridgeBadgeEl.classList.toggle('connected', connected);
+  bridgeBadgeEl.classList.toggle('disconnected', !connected);
+}
+
+function getEffectiveMbpUrl() {
+  return normalizeBaseUrl(state.settings.mbpUrl) || '';
+}
+
+function syncBridgeConnection() {
+  const url = getEffectiveMbpUrl();
+  if (state.settings.engine === 'mbp' && url) {
+    bridgeClient.connect(url);
+  } else {
+    bridgeClient.disconnect();
+  }
+  syncBridgeBadge();
+}
 
 // Ink Canvas & PDF Stage
 const inkCanvas = new InkCanvas(document.getElementById('ink-canvas'));
@@ -63,6 +108,9 @@ const pdfStage = new PdfStage({
   onPageChange: (page, total) => {
     state.currentPage = page;
     state.pdfNumPages = total;
+    if (!suppressSlideEcho && state.settings.engine === 'mbp' && bridgeClient.connected) {
+      bridgeClient.send({ type: 'sync_slide', page });
+    }
   },
   onLoaded: (total) => {
     state.pdfNumPages = total;
@@ -86,13 +134,59 @@ const scriptPanel = new ScriptPanel({
   }
 });
 
+// Quick Add-to-Glossary helper (from AI Instant Word Cards)
+let glossaryPanel = null;
+function quickAddGlossaryTerm(src, tgt) {
+  if (!glossaryPanel || !src || !tgt) return;
+  const { added, updated } = glossaryPanel.upsertEntries([{ source: src, target: tgt }]);
+  if (added > 0) showToast(`已收入術語表：${src} → ${tgt}`);
+  else if (updated > 0) showToast(`已更新術語表：${src} → ${tgt}`);
+}
+
 // Safety Net & Transcript
 const safetyNet = new SafetyNet({
   segmentBadgeEl: document.getElementById('segment-badge'),
   numbersTrayEl: document.getElementById('safety-numbers'),
   termsTrayEl: document.getElementById('safety-terms'),
-  mobileBadgeEl: document.getElementById('mobile-safety-count')
+  aiTermsTrayEl: document.getElementById('safety-ai-terms'),
+  mobileBadgeEl: document.getElementById('mobile-safety-count'),
+  onAddTerm: quickAddGlossaryTerm
 });
+
+const geminiTranslator = new GeminiTranslator();
+
+async function handleWordLookup(word, context) {
+  const clean = (word || '').trim();
+  if (!clean) return;
+  showToast(`正在查詢「${clean}」…`);
+  try {
+    let result = null;
+    if (state.settings.engine === 'mbp' && bridgeClient.connected) {
+      result = await bridgeClient.lookupWord(getEffectiveMbpUrl(), {
+        word: clean,
+        context,
+        langDir: state.ui.langDir,
+        translator: state.settings.mbpTranslator || 'gemini',
+        geminiKey: state.settings.geminiKey || '',
+        geminiModel: getActiveGeminiModel(),
+        geminiThinkingLevel: state.settings.geminiThinkingLevel || 'low'
+      });
+    } else {
+      result = await geminiTranslator.lookupWord(clean, context);
+      result.ok = Boolean(result.tgt);
+    }
+
+    if (result?.tgt) {
+      safetyNet.ingestAiTerms([{ src: result.src || clean, tgt: result.tgt }]);
+      const note = result.note ? `（${result.note}）` : '';
+      showToast(`${result.src || clean} → ${result.tgt}${note}`);
+    } else {
+      showToast(result?.note || `查無「${clean}」的譯名`);
+    }
+  } catch (err) {
+    showToast(err.message || `查詢「${clean}」失敗`);
+  }
+}
 
 const transcriptPanel = new TranscriptPanel({
   streamEl: document.getElementById('transcript-stream'),
@@ -100,11 +194,13 @@ const transcriptPanel = new TranscriptPanel({
   interimBoxEl: document.getElementById('interim-box'),
   interimTextEl: document.getElementById('interim-text'),
   scrollBtnEl: document.getElementById('btn-scroll-latest'),
-  fontLabelEl: document.getElementById('font-size-label')
+  fontLabelEl: document.getElementById('font-size-label'),
+  onAddTerm: quickAddGlossaryTerm,
+  onLookupWord: handleWordLookup
 });
 
 // Glossary Panel
-const glossaryPanel = new GlossaryPanel({
+glossaryPanel = new GlossaryPanel({
   searchEl: document.getElementById('glossary-search'),
   addFormEl: document.getElementById('glossary-add-form'),
   srcInputEl: document.getElementById('glossary-src-input'),
@@ -118,10 +214,22 @@ const glossaryPanel = new GlossaryPanel({
   onToast: showToast
 });
 
-// Gemini Translator
-const geminiTranslator = new GeminiTranslator();
+// Shared Script Tracking helper
+function trackUtterance(text) {
+  if (!text || !state.ui.autoTrack) return false;
+  const match = scriptTracker.match(text, state.scriptParagraphs);
+  if (match.matchedIndex >= 0) {
+    scriptPanel.setTrackedParagraph(match.matchedIndex, match.score);
+    return false;
+  }
+  if (match.isOffScript) {
+    scriptPanel.setOffScript(true, match.score);
+    return true;
+  }
+  return false;
+}
 
-// Unified Final Utterance Pipeline
+// Unified Local Utterance Pipeline (Web Speech / Deepgram / Soniox / Mock)
 function handleInterimUtterance(text) {
   transcriptPanel.setInterim(text);
   if (text && state.ui.autoTrack) {
@@ -132,44 +240,159 @@ function handleInterimUtterance(text) {
   }
 }
 
-function handleFinalUtterance(text, presetTranslation = '') {
+function handleFinalUtterance(text, presetTranslation = '', presetAiTerms = []) {
   const clean = (text || '').trim();
   if (!clean) return;
 
   safetyNet.ingest(clean);
-
-  let isOffScript = false;
-  if (state.ui.autoTrack) {
-    const match = scriptTracker.match(clean, state.scriptParagraphs);
-    if (match.matchedIndex >= 0) {
-      scriptPanel.setTrackedParagraph(match.matchedIndex, match.score);
-    } else if (match.isOffScript) {
-      isOffScript = true;
-      scriptPanel.setOffScript(true, match.score);
-    }
+  if (Array.isArray(presetAiTerms) && presetAiTerms.length > 0) {
+    safetyNet.ingestAiTerms(presetAiTerms);
   }
 
+  const isOffScript = trackUtterance(clean);
   const useGemini = geminiTranslator.isConfigured();
-  const initialTranslation = useGemini ? '' : presetTranslation;
   const entryId = transcriptPanel.addUtterance({
     text: clean,
-    translation: initialTranslation,
+    translation: useGemini ? '' : presetTranslation,
+    aiTerms: useGemini ? [] : (presetAiTerms || []),
     offScript: isOffScript,
     pending: useGemini
   });
 
   if (useGemini) {
     geminiTranslator.translateUtterance(clean)
-      .then((translated) => {
-        transcriptPanel.updateUtteranceTranslation(entryId, translated || presetTranslation || '');
+      .then(({ terms, translation }) => {
+        const finalTerms = terms?.length ? terms : (presetAiTerms || []);
+        safetyNet.ingestAiTerms(finalTerms);
+        transcriptPanel.updateUtteranceResult(entryId, {
+          translation: translation || presetTranslation || '',
+          aiTerms: finalTerms
+        });
       })
       .catch((err) => {
-        transcriptPanel.updateUtteranceTranslation(
-          entryId,
-          presetTranslation || `（譯文請求失敗：${err.message || err}）`,
-          true
-        );
+        safetyNet.ingestAiTerms(presetAiTerms || []);
+        transcriptPanel.updateUtteranceResult(entryId, {
+          translation: presetTranslation || `（譯文／單詞請求失敗：${err.message || err}）`,
+          aiTerms: presetAiTerms || [],
+          failed: true
+        });
       });
+  }
+}
+
+// Handle incoming MBP Bridge WebSocket events
+function handleBridgeMessage(msg) {
+  if (!msg || !msg.type) return;
+
+  switch (msg.type) {
+    case 'state_snapshot': {
+      isMbpRecording = Boolean(msg.recording);
+      setRecordUi(isMbpRecording);
+      if (isMbpRecording) wakeLock.acquire();
+      else if (!speechEngine.active && !mockSpeaker.running) wakeLock.release();
+
+      transcriptPanel.hydrateFromSnapshot(msg.entries || []);
+      safetyNet.hydrateFromSnapshot({
+        segmentNumber: msg.segmentNumber || 1,
+        numbers: msg.safetyNumbers || [],
+        terms: msg.safetyTerms || [],
+        aiTerms: msg.safetyAiTerms || []
+      });
+
+      if (msg.currentPage && msg.currentPage !== pdfStage.currentPage && pdfStage.pdfDoc) {
+        suppressSlideEcho = true;
+        pdfStage.goToPage(msg.currentPage).finally(() => {
+          suppressSlideEcho = false;
+        });
+      }
+      updateEngineBadge();
+      break;
+    }
+    case 'recording_state': {
+      isMbpRecording = Boolean(msg.recording);
+      setRecordUi(isMbpRecording);
+      if (isMbpRecording) wakeLock.acquire();
+      else if (!speechEngine.active && !mockSpeaker.running) wakeLock.release();
+      if (!isMbpRecording) updateEngineBadge();
+      break;
+    }
+    case 'status': {
+      if (msg.text) updateEngineBadge(msg.text);
+      break;
+    }
+    case 'interim': {
+      handleInterimUtterance(msg.text || '');
+      break;
+    }
+    case 'final': {
+      const e = msg.entry;
+      if (!e?.text) break;
+      safetyNet.ingest(e.text);
+      if (Array.isArray(e.aiTerms) && e.aiTerms.length > 0) {
+        safetyNet.ingestAiTerms(e.aiTerms);
+      }
+      const isOff = trackUtterance(e.text);
+      transcriptPanel.addUtterance({
+        id: e.id,
+        time: e.time,
+        text: e.text,
+        translation: e.translation || '',
+        aiTerms: e.aiTerms || [],
+        offScript: isOff,
+        pending: Boolean(e.pending)
+      });
+      break;
+    }
+    case 'translation_update': {
+      if (Array.isArray(msg.aiTerms) && msg.aiTerms.length > 0) {
+        safetyNet.ingestAiTerms(msg.aiTerms);
+      }
+      transcriptPanel.updateUtteranceResult(msg.id, {
+        translation: msg.translation || '',
+        aiTerms: msg.aiTerms || [],
+        failed: Boolean(msg.failed)
+      });
+      break;
+    }
+    case 'bookmark': {
+      const seg = safetyNet.resetForBookmark(msg.segmentNumber);
+      transcriptPanel.addBookmark(seg, msg.entry || null);
+      break;
+    }
+    case 'clear_transcript': {
+      transcriptPanel.clear();
+      safetyNet.resetAll();
+      scriptPanel.setOffScript(false);
+      scriptTracker.reset();
+      break;
+    }
+    case 'slide_page': {
+      if (msg.page && msg.page !== pdfStage.currentPage && pdfStage.pdfDoc) {
+        suppressSlideEcho = true;
+        pdfStage.goToPage(msg.page).finally(() => {
+          suppressSlideEcho = false;
+        });
+      }
+      break;
+    }
+    case 'glossary_sync': {
+      if (Array.isArray(msg.glossary) && msg.glossary.length > 0) {
+        suppressGlossaryEcho = true;
+        glossaryPanel.upsertEntries(msg.glossary);
+        suppressGlossaryEcho = false;
+      }
+      break;
+    }
+    case 'word_lookup': {
+      if (msg.tgt) {
+        safetyNet.ingestAiTerms([{ src: msg.src, tgt: msg.tgt }]);
+      }
+      break;
+    }
+    case 'error': {
+      showToast(`MBP 錯誤：${msg.text || '未知錯誤'}`);
+      break;
+    }
   }
 }
 
@@ -178,12 +401,12 @@ let timerInterval = null;
 let recordStartTs = 0;
 
 function startTimer() {
+  if (timerInterval) return;
   recordStartTs = Date.now();
   if (recordTimerEl) {
     recordTimerEl.textContent = '00:00';
     recordTimerEl.hidden = false;
   }
-  clearInterval(timerInterval);
   timerInterval = setInterval(() => {
     const sec = Math.floor((Date.now() - recordStartTs) / 1000);
     const mm = String(Math.floor(sec / 60)).padStart(2, '0');
@@ -207,10 +430,11 @@ function updateEngineBadge(customText) {
   const map = {
     webspeech: 'Web Speech',
     deepgram: `Deepgram · ${state.settings.deepgramModel || 'nova-3'}`,
-    soniox: `Soniox · ${state.settings.sonioxModel || 'stt-rt'}`
+    soniox: `Soniox · ${state.settings.sonioxModel || 'stt-rt'}`,
+    mbp: `MBP · ${state.settings.mbpAsrEngine || 'mlx-whisper'}`
   };
   const base = map[state.settings.engine] || 'Web Speech';
-  engineBadgeEl.textContent = geminiTranslator.isConfigured()
+  engineBadgeEl.textContent = state.settings.engine !== 'mbp' && geminiTranslator.isConfigured()
     ? `${base} + ${getActiveGeminiModel()}`
     : base;
 }
@@ -225,10 +449,10 @@ function setRecordUi(isRec) {
   else stopTimer();
 }
 
-// Speech Engine
+// Speech Engine (Browser Standalone)
 const speechEngine = new SpeechEngine({
   onInterim: handleInterimUtterance,
-  onFinal: (text) => handleFinalUtterance(text, ''),
+  onFinal: (text) => handleFinalUtterance(text, '', []),
   onStatus: (statusText) => updateEngineBadge(statusText),
   onError: (msg) => {
     showToast(msg);
@@ -238,20 +462,20 @@ const speechEngine = new SpeechEngine({
   }
 });
 
-// Mock Speaker
+// Mock Speaker (Browser Standalone)
 const mockSpeaker = new MockSpeaker({
   onInterim: handleInterimUtterance,
-  onFinal: (text, presetTrans) => handleFinalUtterance(text, presetTrans),
+  onFinal: (text, presetTrans, presetTerms) => handleFinalUtterance(text, presetTrans, presetTerms),
   onStateChange: (running) => {
     mockBtn?.setAttribute('aria-pressed', String(running));
     if (mockLabelEl) mockLabelEl.textContent = running ? '停止模擬' : '模擬演講';
     if (running) {
       updateEngineBadge('模擬演講播放中');
       wakeLock.acquire();
-      showToast('已開始模擬演講（含數字、術語、翻頁與脫稿演示）');
+      showToast('已開始模擬演講（含 AI 單詞卡、數字、翻頁與脫稿演示）');
     } else {
       updateEngineBadge();
-      if (!speechEngine.active) wakeLock.release();
+      if (!speechEngine.active && !isMbpRecording) wakeLock.release();
     }
   }
 });
@@ -264,12 +488,15 @@ new SettingsModal({
   cancelBtn: document.getElementById('btn-cancel-settings'),
   saveBtn: document.getElementById('btn-save-settings'),
   clearKeysBtn: document.getElementById('btn-clear-keys'),
-  onSaved: () => updateEngineBadge(),
+  bridgeClient,
+  onSaved: () => {
+    updateEngineBadge();
+    syncBridgeConnection();
+  },
   onToast: showToast
 });
 
 let lastLayoutKey = '';
-// Apply UI state
 function syncUiFromState() {
   const ui = state.ui;
   appShell.dataset.split = ui.splitRatio || '6-4';
@@ -292,9 +519,10 @@ function syncUiFromState() {
 
   document.getElementById('toggle-autotrack').checked = Boolean(ui.autoTrack);
   document.getElementById('toggle-translation').checked = Boolean(ui.showTranslation);
+  const wordsOnlyEl = document.getElementById('toggle-words-only');
+  if (wordsOnlyEl) wordsOnlyEl.checked = Boolean(ui.wordsOnlyMode);
   transcriptPanel.applyFontSize(ui.fontSize);
 
-  // Only re-render PDF when split ratio or left mode actually shifts
   const layoutKey = `${ui.splitRatio}|${ui.leftMode}`;
   if (layoutKey !== lastLayoutKey) {
     lastLayoutKey = layoutKey;
@@ -318,6 +546,38 @@ langSelectEl?.addEventListener('change', () => {
 });
 
 recordBtn?.addEventListener('click', async () => {
+  // MBP companion mode
+  if (state.settings.engine === 'mbp') {
+    if (!bridgeClient.connected) {
+      syncBridgeConnection();
+      showToast('尚未連上 MBP 主機，請確認主機已啟動並檢查網址設定');
+      return;
+    }
+    if (isMbpRecording) {
+      bridgeClient.send({ type: 'stop_recording' });
+      showToast('已通知 MBP 停止收音');
+      return;
+    }
+    if (mockSpeaker.running) mockSpeaker.stop();
+    bridgeClient.send({
+      type: 'start_recording',
+      langDir: state.ui.langDir,
+      asrEngine: state.settings.mbpAsrEngine || 'mlx-whisper',
+      deviceId: state.settings.mbpDeviceId || '',
+      translator: state.settings.mbpTranslator || 'gemini',
+      glossary: state.glossary,
+      geminiKey: state.settings.geminiKey || '',
+      geminiModel: getActiveGeminiModel(),
+      geminiThinkingLevel: state.settings.geminiThinkingLevel || 'low',
+      deepgramKey: state.settings.deepgramKey || '',
+      deepgramModel: state.settings.deepgramModel || 'nova-3',
+      sonioxKey: state.settings.sonioxKey || '',
+      sonioxModel: state.settings.sonioxModel || 'stt-rt-preview'
+    });
+    return;
+  }
+
+  // Standalone browser mode
   if (speechEngine.active) {
     speechEngine.stop();
     setRecordUi(false);
@@ -413,7 +673,7 @@ document.getElementById('btn-ink-clear')?.addEventListener('click', () => {
   showToast(`已清除第 ${pdfStage.currentPage} 頁畫記`);
 });
 
-// Keyboard slide navigation (skip when typing inside inputs/modals)
+// Keyboard slide navigation
 document.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -509,6 +769,11 @@ document.getElementById('btn-apply-script-modal')?.addEventListener('click', () 
 
 // Safety Net & Transcript controls
 document.getElementById('btn-bookmark')?.addEventListener('click', () => {
+  if (state.settings.engine === 'mbp' && bridgeClient.connected) {
+    bridgeClient.send({ type: 'bookmark' });
+    showToast('已同步插入分段書籤並清空安全網');
+    return;
+  }
   const seg = safetyNet.resetForBookmark();
   transcriptPanel.addBookmark(seg);
   showToast(`已插入第 ${seg} 段書籤並清空本段安全網`);
@@ -524,12 +789,23 @@ document.getElementById('btn-font-inc')?.addEventListener('click', () => {
   updateUi({ fontSize: next });
 });
 
+document.getElementById('toggle-words-only')?.addEventListener('change', (e) => {
+  updateUi({ wordsOnlyMode: e.target.checked });
+  transcriptPanel.rerenderAll();
+  showToast(e.target.checked ? '已切換：純單詞速掃模式（隱藏長句譯文）' : '已切換：顯示單詞卡與參考譯文');
+});
+
 document.getElementById('toggle-translation')?.addEventListener('change', (e) => {
   updateUi({ showTranslation: e.target.checked });
   transcriptPanel.rerenderAll();
 });
 
 document.getElementById('btn-clear-transcript')?.addEventListener('click', () => {
+  if (state.settings.engine === 'mbp' && bridgeClient.connected) {
+    bridgeClient.send({ type: 'clear_transcript' });
+    showToast('已同步清空轉寫紀錄與安全網');
+    return;
+  }
   transcriptPanel.clear();
   safetyNet.resetAll();
   scriptPanel.setOffScript(false);
@@ -550,8 +826,34 @@ onStateChange('glossary', () => {
   scriptPanel.render();
   transcriptPanel.rerenderAll();
   safetyNet.render();
+  if (!suppressGlossaryEcho && state.settings.engine === 'mbp' && bridgeClient.connected) {
+    bridgeClient.send({ type: 'sync_glossary', glossary: state.glossary });
+  }
 });
 onStateChange('script', () => scriptPanel.render());
+
+// Auto-detect if served directly from MBP mac-bridge (same-origin)
+async function autoDetectSameOriginBridge() {
+  if (!/^https?:$/i.test(window.location.protocol)) return;
+  try {
+    const health = await bridgeClient.fetchHealth(window.location.origin, 1200);
+    if (health?.ok) {
+      updateSettings({
+        engine: 'mbp',
+        mbpUrl: window.location.origin,
+        mbpAsrEngine: state.settings.mbpAsrEngine || health.defaults?.asrEngine || 'mlx-whisper',
+        mbpTranslator: state.settings.mbpTranslator || health.defaults?.translator || 'gemini'
+      });
+      updateEngineBadge();
+      syncBridgeConnection();
+      showToast('已自動偵測並連線至 M1 Pro 本機伴侶主機');
+      return;
+    }
+  } catch {
+    // Normal on GitHub Pages standalone mode
+  }
+  syncBridgeConnection();
+}
 
 // Service Worker registration
 if ('serviceWorker' in navigator) {
@@ -567,3 +869,4 @@ syncUiFromState();
 updateEngineBadge();
 scriptPanel.render();
 pdfStage.loadSample();
+autoDetectSameOriginBridge();

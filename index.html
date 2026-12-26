@@ -27,6 +27,7 @@
           <h1 class="brand-title">CI 口譯工作台</h1>
           <div class="status-meta">
             <span class="status-chip" id="engine-status-badge" title="目前語音辨識引擎">Web Speech</span>
+            <span class="status-chip status-chip-bridge" id="bridge-status-badge" hidden>MBP 未連線</span>
             <span class="status-chip status-chip-wake" id="wakelock-badge" hidden>螢幕常亮中</span>
           </div>
         </div>
@@ -199,6 +200,12 @@
             </div>
 
             <div class="safety-grid">
+              <div class="safety-bucket safety-bucket-ai">
+                <div class="bucket-label">AI 即時單詞卡（點 ＋ 收進術語表）</div>
+                <div class="chip-tray" id="safety-ai-terms">
+                  <span class="empty-hint">每句落地後自動抓出關鍵單詞／縮寫（或點擊逐字稿單詞即查）…</span>
+                </div>
+              </div>
               <div class="safety-bucket">
                 <div class="bucket-label">數字／金額／百分比／日期</div>
                 <div class="chip-tray" id="safety-numbers">
@@ -223,6 +230,10 @@
                 <button type="button" id="btn-font-inc" class="btn btn-compact btn-ghost" aria-label="放大字體">A+</button>
               </div>
               <div class="toolbar-cluster">
+                <label class="toggle-pill" for="toggle-words-only" title="隱藏長篇參考譯句，只專注顯示單詞卡與數字">
+                  <input type="checkbox" id="toggle-words-only">
+                  <span>純單詞</span>
+                </label>
                 <label class="toggle-pill" for="toggle-translation">
                   <input type="checkbox" id="toggle-translation" checked>
                   <span>顯示參考譯文</span>
@@ -317,8 +328,50 @@
                 <span>16kHz PCM WebSocket 多語即時轉寫，支援快速語者切換與端點偵測。</span>
               </div>
             </label>
+            <label class="radio-card">
+              <input type="radio" name="speech-engine" value="mbp">
+              <div>
+                <strong>MBP 本機主機（M1 Pro 16GB 伴侶模式）</strong>
+                <span>由 MBP 專責收音、本地 MLX 辨識與錄音存檔，iPad／手機免開麥克風並雙機即時同步。</span>
+              </div>
+            </label>
           </div>
         </fieldset>
+
+        <div class="setting-group" id="config-mbp" hidden>
+          <label class="field-label" for="input-mbp-url">MBP 主機網址</label>
+          <div class="mbp-probe-row">
+            <input type="text" id="input-mbp-url" class="text-input" placeholder="http://192.168.x.x:8787 或 Tailscale https://..." autocomplete="off">
+            <button type="button" id="btn-mbp-probe" class="btn btn-pill btn-compact">偵測主機與麥克風</button>
+          </div>
+          <div class="batch-preview" id="mbp-probe-status">建議直接掃描 MBP 終端機 QR Code 開啟（同源直連免 HTTPS 阻擋）。</div>
+
+          <label class="field-label" for="select-mbp-device">MBP 音訊輸入裝置（麥克風／BlackHole）</label>
+          <select id="select-mbp-device" class="text-input">
+            <option value="">系統預設麥克風</option>
+          </select>
+
+          <div class="field-row">
+            <div class="field-col">
+              <label class="field-label" for="select-mbp-asr">MBP 語音引擎</label>
+              <select id="select-mbp-asr" class="text-input">
+                <option value="mlx-whisper">MLX-Whisper（v3-turbo・16GB 預設）</option>
+                <option value="mlx-qwen3-asr">Qwen3-ASR 1.7B（中英混講進階）</option>
+                <option value="deepgram">Deepgram Nova-3（MBP 轉接）</option>
+                <option value="soniox">Soniox（MBP 轉接）</option>
+                <option value="mock">mock（免麥克風模擬測試）</option>
+              </select>
+            </div>
+            <div class="field-col">
+              <label class="field-label" for="select-mbp-translator">MBP 單詞／譯文引擎</label>
+              <select id="select-mbp-translator" class="text-input">
+                <option value="gemini">Gemini（帶上下文＋單詞優先）</option>
+                <option value="local-llm">本地離線 LLM（Ollama 3B/4B）</option>
+                <option value="off">關閉翻譯（純轉寫）</option>
+              </select>
+            </div>
+          </div>
+        </div>
 
         <div class="setting-group" id="config-deepgram" hidden>
           <label class="field-label" for="input-deepgram-key">Deepgram API Key</label>

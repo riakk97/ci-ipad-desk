@@ -8,7 +8,7 @@ const STORAGE_KEYS = {
 };
 
 export const DEFAULT_SETTINGS = {
-  engine: 'webspeech', // 'webspeech' | 'deepgram' | 'soniox'
+  engine: 'webspeech', // 'webspeech' | 'deepgram' | 'soniox' | 'mbp'
   deepgramKey: '',
   deepgramModel: 'nova-3',
   sonioxKey: '',
@@ -16,7 +16,11 @@ export const DEFAULT_SETTINGS = {
   geminiKey: '',
   geminiModel: 'gemini-helium',
   geminiCustomModel: '',
-  geminiThinkingLevel: 'low' // 'minimal' | 'low' | 'medium'
+  geminiThinkingLevel: 'low', // 'minimal' | 'low' | 'medium'
+  mbpUrl: '',
+  mbpAsrEngine: 'mlx-whisper',
+  mbpDeviceId: '',
+  mbpTranslator: 'gemini'
 };
 
 export const DEFAULT_UI = {
@@ -26,6 +30,7 @@ export const DEFAULT_UI = {
   rightTab: 'assist', // 'assist' | 'glossary'
   fontSize: 18,
   showTranslation: true,
+  wordsOnlyMode: false,
   autoTrack: true
 };
 

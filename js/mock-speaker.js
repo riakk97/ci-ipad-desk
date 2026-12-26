@@ -29,7 +29,7 @@ export class MockSpeaker {
       const t2 = setTimeout(() => {
         if (!this.running) return;
         this.onInterim?.('');
-        this.onFinal?.(step.text, step.translation);
+        this.onFinal?.(step.text, step.translation, step.aiTerms || []);
       }, delay);
       this.timers.push(t2);
 

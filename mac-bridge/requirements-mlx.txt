@@ -1,0 +1,8 @@
+# Apple Silicon (M1 Pro 16GB) MLX 加速依賴
+mlx-whisper>=0.4.0
+
+# 選配：若想改用 Qwen3-ASR 1.7B（中文與中英夾雜表現更強）可取消註解：
+# mlx-qwen3-asr
+
+# 選配：若想 100% 斷網離線使用本地 MLX LLM 翻譯，可搭配 Ollama 或取消註解：
+# mlx-lm

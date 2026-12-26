@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ci-ipad-desk-v1';
+const CACHE_NAME = 'ci-ipad-desk-v2';
 
 const PRECACHE_URLS = [
   './',
@@ -11,6 +11,7 @@ const PRECACHE_URLS = [
   './assets/sample-deck.pdf',
   './vendor/pdfjs/pdf.min.js',
   './vendor/pdfjs/pdf.worker.min.js',
+  './js/bridge-client.js',
   './js/constants.js',
   './js/state.js',
   './js/extractor.js',
@@ -69,6 +70,7 @@ self.addEventListener('fetch', (event) => {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
   if (BYPASS_HOSTS.some((host) => url.hostname.includes(host))) return;
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.includes('/api/') || url.pathname.endsWith('/ws')) return;
 
   // Stale-while-revalidate for same-origin App Shell & assets
   event.respondWith(
